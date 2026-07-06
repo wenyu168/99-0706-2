@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>打地鼠：九九乘法大挑戰</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+        @keyframes pulse-green {
+            0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(34, 197, 94, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+        @keyframes pulse-red {
+            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(239, 68, 68, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+        .flash-correct { animation: pulse-green 0.5s ease-out; }
+        .flash-wrong { animation: pulse-red 0.5s ease-out; }
+    </style>
+</head>
+<body class="bg-emerald-600 min-h-screen font-sans text-white overflow-hidden">
+    <div id="game-container" class="max-w-2xl mx-auto p-4 flex flex-col h-screen">
+        <header class="flex justify-between items-center bg-emerald-800 p-6 rounded-3xl shadow-2xl border-4 border-emerald-900 mb-6">
+            <div class="text-center">
+                <p class="text-sm uppercase tracking-widest text-emerald-300">分數</p>
+                <h2 id="score" class="text-4xl font-bold">0</h2>
+            </div>
+            <div class="text-center">
+                <p class="text-sm uppercase tracking-widest text-emerald-300">倒數</p>
+                <h2 id="timer" class="text-4xl font-bold">30</h2>
+            </div>
+        </header>
+
+        <div id="grid" class="grid grid-cols-2 md:grid-cols-3 gap-6 flex-grow items-center">
+        </div>
+
+        <div id="controls" class="bg-emerald-800 p-4 rounded-t-3xl mt-6 border-t-4 border-emerald-900">
+            <div id="answer-area" class="grid grid-cols-3 gap-3">
+                <button class="answer-btn bg-white text-emerald-900 font-bold py-4 rounded-full shadow-lg hover:scale-105 transition-all text-xl">?</button>
+                <button class="answer-btn bg-white text-emerald-900 font-bold py-4 rounded-full shadow-lg hover:scale-105 transition-all text-xl">?</button>
+                <button class="answer-btn bg-white text-emerald-900 font-bold py-4 rounded-full shadow-lg hover:scale-105 transition-all text-xl">?</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal" class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
+        <div id="modal-content" class="bg-white text-emerald-900 p-8 rounded-3xl text-center shadow-2xl max-w-sm w-full">
+        </div>
+    </div>
+
+    <script>
+        const GAS_URL = "https://script.google.com/macros/s/AKfycbwaEHV60PNMG0kpSXL_JuDBeEjFMbExeuUCAiXrBM7apPgOK7m_rhQcwon_szinvGMG8Q/exec";
+        const grid = document.getElementById('grid');
+        const scoreEl = document.getElementById('score');
+        const timerEl = document.getElementById('timer');
+        const answerBtns = document.querySelectorAll('.answer-btn');
+        const modal = document.getElementById('modal');
+        const modalContent = document.getElementById('modal-content');
+
+        const synthCorrect = new Tone.Synth({ oscillator: { type: "sine" } }).toDestination();
+        const synthWrong = new Tone.MembraneSynth().toDestination();
+        const synthStart = new Tone.PolySynth(Tone.Synth).toDestination();
+
+        let score = 0;
+        let timeLeft = 30;
+        let isPlaying = false;
+        let activeHole = null;
+        let currentProblem = { a: 0, b: 0, ans: 0 };
+        let timerInterval;
+        let moleInterval;
+
+        for (let i = 0; i < 6; i++) {
+            const hole = document.createElement('div');
+            hole.id = `hole-${i}`;
+            hole.className = "w-24 h-24 md:w-32 md:h-32 bg-amber-900 rounded-full mx-auto flex items-center justify-center border-8 border-emerald-900/50 relative";
+            grid.appendChild(hole);
+        }
+
+        async function fetchLeaderboard() {
+            try {
+                const response = await fetch(GAS_URL);
+                return await response.json();
+            } catch (e) { return []; }
+        }
+
+        async function saveScoreToSheet(name, score) {
+            try {
+                await fetch(GAS_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    body: JSON.stringify({ name, score })
+                });
+            } catch (e) { console.error(e); }
+        }
+
+        function showModal(type) {
+            modal.classList.remove('hidden');
+            if (type === 'start') {
+                modalContent.innerHTML = `
+                    <h1 class="text-3xl font-black mb-4">九九乘法大挑戰</h1>
+                    <button id="start-btn" class="bg-emerald-600 text-white w-full py-4 mb-3 rounded-full font-bold text-xl hover:bg-emerald-500 transition-all">開始遊戲</button>
+                    <button id="lead-btn" class="bg-emerald-100 text-emerald-800 w-full py-4 rounded-full font-bold text-lg hover:bg-emerald-200 transition-all">查看排行榜</button>
+                `;
+                document.getElementById('start-btn').onclick = startGame;
+                document.getElementById('lead-btn').onclick = () => showModal('leaderboard');
+            } else if (type === 'nameInput') {
+                modalContent.innerHTML = `
+                    <h1 class="text-3xl font-black mb-4">挑戰結束！</h1>
+                    <p class="mb-4 text-xl">你的得分：<span class="font-bold text-emerald-600">${score}</span></p>
+                    <input type="text" id="player-name" placeholder="請輸入大名" maxlength="10" class="w-full p-3 border-2 border-emerald-200 rounded-xl mb-4 text-center text-lg">
+                    <button id="submit-btn" class="bg-emerald-600 text-white w-full py-3 rounded-full font-bold hover:bg-emerald-500 transition-all">儲存成績</button>
+                `;
+                document.getElementById('submit-btn').onclick = async () => {
+                    const name = document.getElementById('player-name').value || '無名氏';
+                    modalContent.innerHTML = `<p class="text-xl">儲存中...</p>`;
+                    await saveScoreToSheet(name, score);
+                    showModal('leaderboard');
+                };
+            } else if (type === 'leaderboard') {
+                modalContent.innerHTML = `<p class="text-xl">載入排行榜中...</p>`;
+                fetchLeaderboard().then(lb => {
+                    modalContent.innerHTML = `
+                        <h1 class="text-2xl font-black mb-4">英雄榜 (Top 5)</h1>
+                        <ul class="mb-6 space-y-2">
+                            ${lb.length > 0 ? lb.map((entry, i) => `
+                                <li class="flex justify-between bg-emerald-50 p-2 rounded-lg ${i===0?'text-amber-600 font-bold':''}">
+                                    <span>${i+1}. ${entry.name}</span>
+                                    <span>${entry.score} 分</span>
+                                </li>
+                            `).join('') : '<li class="text-gray-400">目前尚無紀錄</li>'}
+                        </ul>
+                        <button onclick="showModal('start')" class="bg-emerald-600 text-white w-full py-3 rounded-full font-bold hover:bg-emerald-500 transition-all">返回首頁</button>
+                    `;
+                });
+            }
+        }
+
+        function generateProblem() {
+            const a = Math.floor(Math.random() * 9) + 1;
+            const b = Math.floor(Math.random() * 9) + 1;
+            const ans = a * b;
+            const distractors = [ans + Math.floor(Math.random()*5)+1, ans - Math.floor(Math.random()*5)-1].filter(n => n > 0 && n !== ans);
+            while(distractors.length < 2) distractors.push(Math.floor(Math.random()*81)+1);
+            const options = [ans, ...distractors].sort(() => Math.random() - 0.5);
+            return { a, b, ans, options };
+        }
+
+        function spawnMole() {
+            if (!isPlaying) return;
+            if (activeHole) activeHole.innerHTML = '';
+            const randomIndex = Math.floor(Math.random() * 6);
+            activeHole = document.getElementById(`hole-${randomIndex}`);
+            currentProblem = generateProblem();
+            activeHole.innerHTML = `<div class="text-3xl animate-bounce">🐹</div><div class="absolute -top-8 text-white font-bold bg-emerald-900 px-2 py-1 rounded-lg shadow-lg">${currentProblem.a}×${currentProblem.b}</div>`;
+            answerBtns.forEach((btn, i) => {
+                btn.textContent = currentProblem.options[i];
+                btn.onclick = () => checkAnswer(currentProblem.options[i]);
+            });
+        }
+
+        function checkAnswer(val) {
+            if (!isPlaying) return;
+            if (val === currentProblem.ans) {
+                synthCorrect.triggerAttackRelease("C5", "8n");
+                score += 10;
+                scoreEl.textContent = score;
+                grid.classList.add('flash-correct');
+                setTimeout(() => grid.classList.remove('flash-correct'), 500);
+                activeHole.innerHTML = '';
+                activeHole = null;
+            } else {
+                synthWrong.triggerAttackRelease("C2", "8n");
+                score = Math.max(0, score - 5);
+                scoreEl.textContent = score;
+                grid.classList.add('flash-wrong');
+                setTimeout(() => grid.classList.remove('flash-wrong'), 500);
+            }
+        }
+
+        async function startGame() {
+            await Tone.start();
+            synthStart.triggerAttackRelease(["C4", "E4", "G4"], "4n");
+            score = 0;
+            timeLeft = 30;
+            scoreEl.textContent = score;
+            timerEl.textContent = timeLeft;
+            isPlaying = true;
+            modal.classList.add('hidden');
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                timerEl.textContent = timeLeft;
+                if (timeLeft <= 0) endGame();
+            }, 1000);
+            moleInterval = setInterval(spawnMole, 1500);
+            spawnMole();
+        }
+
+        function endGame() {
+            isPlaying = false;
+            clearInterval(timerInterval);
+            clearInterval(moleInterval);
+            synthWrong.triggerAttackRelease("G2", "4n");
+            if (activeHole) activeHole.innerHTML = '';
+            showModal('nameInput');
+        }
+
+        showModal('start');
+    </script>
+</body>
+</html>
